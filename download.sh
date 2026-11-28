@@ -12,6 +12,61 @@ readonly SD="${MEDIA_DIR:-/storage/emulated/0}"
 readonly DL_DIR="$SD/Download/yt-dlp"
 readonly FB_COOKIES="${FB_COOKIES:-$HOME/fb_cookies.txt}"
 
+fb_root_fetch() {
+    command -v su >/dev/null 2>&1 || return 1
+    local tmp="$HOME/.fbck" uid gid
+    uid=$(id -u); gid=$(id -g)
+    rm -rf "$tmp"; mkdir -p "$tmp"
+    timeout 25 su -M -c "
+        db=\$(ls -t /data/data/*/files/mozilla/*/cookies.sqlite 2>/dev/null | head -1)
+        [ -n \"\$db\" ] || exit 3
+        cp \"\$db\" '$tmp'/cookies.sqlite
+        [ -f \"\$db-wal\" ] && cp \"\$db-wal\" '$tmp'/cookies.sqlite-wal
+        chown -R $uid:$gid '$tmp'
+    " >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+    python3 - "$tmp/cookies.sqlite" "$FB_COOKIES" <<'PY' || { rm -rf "$tmp"; return 1; }
+import sqlite3, sys, os
+db, out = sys.argv[1], sys.argv[2]
+c = sqlite3.connect(db)
+rows = c.execute("select host,path,isSecure,expiry,name,value from moz_cookies "
+                 "where host like '%facebook.com' or host like '%fb.com'").fetchall()
+if not any(r[4] == "c_user" for r in rows):
+    sys.exit(1)
+lines = ["# Netscape HTTP Cookie File"]
+for host, path, sec, exp, name, val in rows:
+    exp = int(exp or 0)
+    if exp > 10**11: exp //= 1000
+    lines.append("\t".join([host, "TRUE" if host.startswith(".") else "FALSE", path,
+                 "TRUE" if sec else "FALSE", str(exp), name, val]))
+tmpf = out + ".tmp"
+open(tmpf, "w").write("\n".join(lines) + "\n")
+os.chmod(tmpf, 0o600)
+os.replace(tmpf, out)
+PY
+    rm -rf "$tmp"
+    printf "${C_GREEN}[✓] Facebook cookies fetched from browser (root)${C_RESET}\n"
+}
+
+fb_import_cookies() {
+    local f newest="" best=0 m
+    for f in "$SD"/Download/*cookies*.txt "$SD"/Download/*facebook*.txt "$SD"/Download/*.cookies; do
+        [[ -f "$f" ]] || continue
+        grep -q -E "(^|[[:space:]])c_user([[:space:]]|$)" "$f" 2>/dev/null || continue
+        m=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+        (( m >= best )) && { best=$m; newest="$f"; }
+    done
+    if [[ -n "$newest" ]]; then
+        cp -f "$newest" "$FB_COOKIES" && chmod 600 "$FB_COOKIES" \
+            && rm -f "$newest" \
+            && printf "${C_GREEN}[✓] Imported Facebook cookies from %s${C_RESET}\n" "$newest"
+    fi
+    if [[ ! -s "$FB_COOKIES" ]]; then
+        printf "${C_YELLOW}[!] No Facebook cookies. Export them from Fennec to Download/ and rerun.${C_RESET}\n" >&2
+    elif ! grep -q -E "(^|[[:space:]])c_user([[:space:]]|$)" "$FB_COOKIES"; then
+        printf "${C_YELLOW}[!] %s has no c_user (expired). Re-export.${C_RESET}\n" "$FB_COOKIES" >&2
+    fi
+}
+
 show_help() {
     cat << EOF
 Usage: dl <URL> [yt-dlp options...]
@@ -35,6 +90,11 @@ shift
 site_args=()
 case "${url,,}" in
     *facebook.com*|*fb.watch*|*fb.com*)
+        if [[ ! -s "$FB_COOKIES" ]] || ! grep -q -E "(^|[[:space:]])c_user([[:space:]]|$)" "$FB_COOKIES" \
+           || [[ -n "$(find "$FB_COOKIES" -mmin +360 2>/dev/null)" ]]; then
+            fb_root_fetch || true
+        fi
+        fb_import_cookies
         [[ -s "$FB_COOKIES" ]] && site_args+=(--cookies "$FB_COOKIES")
         if python3 -c 'import curl_cffi' 2>/dev/null; then
             site_args+=(--impersonate firefox)

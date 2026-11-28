@@ -239,7 +239,7 @@ def cmd_add(a):
             if j["status"] in ("pending", "running"):
                 print(f"duplicate: job {j['id']} already {j['status']}")
                 sys.exit(3)
-            if j["status"] == "done" and not a.force:
+            if j["status"] == "done" and not a.force and typ != "url":
                 print(f"duplicate: job {j['id']} already done (use --force to repeat)")
                 sys.exit(3)
             if j["status"] == "failed":
@@ -285,9 +285,21 @@ def cmd_next(a):
     sys.exit(1)
 
 
+def _find_job(i):
+    for _ in range(8):
+        for st in STATUSES:
+            try:
+                with open(path_for(i, st)) as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                continue
+        time.sleep(0.15)
+    return None
+
+
 def cmd_wait(a):
     while True:
-        found = next((j for j in load_all(repair=False) if j["id"] == a.id), None)
+        found = _find_job(a.id)
         if found is None:
             die(f"job {a.id} removed before completion", 1)
         if found["status"] == "done":
