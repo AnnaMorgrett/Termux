@@ -1,46 +1,38 @@
 #!/usr/bin/env bash
-# media_scan.sh - Native Android MediaStore scanner (no root, no Termux:API).
+# media_scan.sh - MediaStore scanner via termux-media-scan. Fails loudly.
 
 scan_paths() {
-    local f count=0 ok=0
-    for f in "$@"; do
-        [[ -n "$f" ]] || continue
-        (( ++count ))
-        if [[ -x "/system/bin/content" ]] && /system/bin/content call \
-            --uri content://media \
-            --method scan_file \
-            --arg "$f" </dev/null >/dev/null 2>&1; then
-            (( ++ok ))
-        elif [[ -x "/system/bin/am" ]] && /system/bin/am broadcast \
-            -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
-            -d "file://$f" </dev/null >/dev/null 2>&1; then
-            (( ++ok ))
+    local -a files=()
+    local f
+    for f in "$@"; do [[ -n "$f" && -e "$f" ]] && files+=("$f"); done
+    (( ${#files[@]} > 0 )) || return 0
+
+    if command -v termux-media-scan >/dev/null 2>&1; then
+        if timeout 30 termux-media-scan "${files[@]}" </dev/null >/dev/null 2>&1; then
+            return 0
         fi
-    done
-    (( ok > 0 ))
+        printf "[!] termux-media-scan failed or timed out (is Termux:API hidden by HMA?)\n" >&2
+    else
+        printf "[!] termux-media-scan not found. Run: pkg install termux-api\n" >&2
+    fi
+    if timeout 10 /system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+        -d "file://${files[0]}" </dev/null >/dev/null 2>&1; then
+        printf "[!] Fallback broadcast sent (may be ignored by Android).\n" >&2
+    fi
+    return 1
 }
 
 scan_queue() {
-    local qf="$1" f mtime
+    local qf="$1" f
     local -a files=()
     [[ -s "$qf" ]] || return 0
-
     while IFS= read -r f; do
-        [[ -n "$f" ]] && files+=("$f")
-    done < <(
-        sort -u "$qf" | while IFS= read -r q; do
-            [[ -n "$q" ]] || continue
-            if [[ -e "$q" ]]; then
-                mtime=$(stat -c '%Y' "$q" 2>/dev/null || echo 0)
-            else
-                mtime=0
-            fi
-            printf '%s\t%s\n' "$mtime" "$q"
-        done | sort -t $'\t' -k1,1nr | cut -f2-
-    )
-
+        [[ -n "$f" && -e "$f" ]] && files+=("$f")
+    done < <(sort -u "$qf")
     (( ${#files[@]} > 0 )) || return 0
     if scan_paths "${files[@]}"; then
         printf "${C_GREEN:-}[✓] MediaStore synced:${C_RESET:-} %d path(s)\n" "${#files[@]}"
+    else
+        printf "${C_RED:-}[X] MediaStore scan FAILED:${C_RESET:-} %d path(s) not synced\n" "${#files[@]}" >&2
     fi
 }
