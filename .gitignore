@@ -30,3 +30,4 @@ media_processor_log.txt
 .backup/
 __pycache__/
 *.pyc
+*.bak
