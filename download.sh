@@ -115,18 +115,36 @@ printf "${C_BLUE}[*] Downloading:${C_RESET} %s\n" "$url"
 YT_PID=""
 trap '[[ -n "$YT_PID" ]] && kill "$YT_PID" 2>/dev/null; exit 143' INT TERM HUP
 
-yt-dlp \
-    --no-mtime \
-    -S "vcodec:h264,res,acodec:m4a" \
-    --merge-output-format mp4 \
-    -P "$DL_DIR" \
-    -o "%(title).100B [%(id)s].%(ext)s" \
-    "${result_args[@]}" \
-    "${site_args[@]}" \
-    "$@" \
-    "$url" &
-YT_PID=$!
-wait "$YT_PID"
-YT_PID=""
+run_ytdlp() {
+    local rc=0
+    yt-dlp \
+        --no-mtime \
+        -S "vcodec:h264,res,acodec:m4a" \
+        --merge-output-format mp4 \
+        -P "$DL_DIR" \
+        -o "%(title).100B [%(id)s].%(ext)s" \
+        "${result_args[@]}" \
+        "${site_args[@]}" \
+        "$@" \
+        "$url" &
+    YT_PID=$!
+    wait "$YT_PID" || rc=$?
+    YT_PID=""
+    return "$rc"
+}
+
+max_tries=1
+[[ "${url,,}" == *tiktok.com* ]] && max_tries=6
+try=1
+until run_ytdlp "$@"; do
+    rc=$?
+    if (( try >= max_tries )); then
+        printf "${C_RED}[x] Download failed (exit %s).${C_RESET}\n" "$rc" >&2
+        exit "$rc"
+    fi
+    try=$((try + 1))
+    printf "${C_YELLOW}[~] Retry %s/%s in 6s...${C_RESET}\n" "$try" "$max_tries"
+    sleep 6
+done
 
 printf "${C_GREEN}[✓] Download complete.${C_RESET}\n"
