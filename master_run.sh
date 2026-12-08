@@ -19,9 +19,9 @@ readonly LOG_MAX="${LOG_MAX_BYTES:-$(( 2 * 1024 * 1024 ))}"
 
 show_help() {
     cat << EOF
-Usage: tiktok [--percent 0-100] [-h]
+Usage: media [--percent 0-100] [-h]      (old name "tiktok" still works)
 
-Scans TikTok and yt-dlp folders, relocates non-video assets, normalizes videos
+Scans the allowlisted folders (TikTok, yt-dlp, Twitter/X), relocates non-video assets, normalizes videos
 in FIFO order, and syncs Android's MediaStore.
 EOF
 }
@@ -30,7 +30,7 @@ EOF
 
 if [[ "${1:-}" == "--percent" ]]; then
     if ! [[ "${2:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v p="${2:-}" 'BEGIN{exit !(p>=0 && p<=100)}'; then
-        echo "Usage: tiktok [--percent 0-100]" >&2
+        echo "Usage: media [--percent 0-100]" >&2
         exit 64
     fi
     export PEAK_PERCENT="$2"
