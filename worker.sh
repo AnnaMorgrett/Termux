@@ -62,10 +62,21 @@ release_lock() {
     return 0
 }
 
-if ! acquire_lock; then
-    printf "${C_YELLOW}[!] Worker already running; jobs queued.${C_RESET}\n"
-    exit 0
-fi
+WAITING=0
+while ! acquire_lock; do
+    owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+        if (( WAITING == 0 )); then
+            printf "${C_YELLOW}[!] Another worker is active; waiting for it to finish...${C_RESET}\n"
+            WAITING=1
+        fi
+        sleep 1
+    else
+        sleep 0.2
+    fi
+done
+
+(( WAITING )) && printf "${C_GREEN}[✓] Previous worker finished; starting queue processing.${C_RESET}\n"
 
 CHILD=""
 declare -A RUNNING=()
