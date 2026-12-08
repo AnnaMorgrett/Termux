@@ -603,7 +603,7 @@ for dir in "${INPUT_DIRS[@]}"; do
              \) ! -regex '.*\.f[0-9]+\.[A-Za-z0-9]+$' -print0 2>/dev/null)
 done
 
-printf "${C_GREEN}[✓] Summary: OK=%d, Failed=%d, Skipped=%d, bvc2_redl=%d, kept=%d${C_RESET}\n" \
+printf "${C_GREEN}[✓] Summary: OK=%d, Failed=%d, Skipped=%d, bvc2_redl=%d, kept=%d, excluded=%d${C_RESET}\n" \\
        "$count_ok" "$count_fail" "$count_skip" "$count_bvc2" "$count_unsup" "$count_excl"
 
 if (( SCAN_OWNER == 1 )); then
