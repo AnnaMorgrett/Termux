@@ -24,6 +24,7 @@ Usage: q <command> [args]
   add [--consume] <url|file>...   Queue URLs or local videos and process in background
   dl <url> [yt-dlp opts]          Queue one URL and wait for completion
   scan [--dry]                    Queue pending videos from allowlisted folders (--dry: list only)
+  organize [--apply]              Sort already-normalized videos into per-source folders (dry run by default)
   sources                         Show allowlisted input folders and exclude words
   discover                        List other folders that contain videos (paths + counts only)
   add-source <folder> <Name>      Add an input folder; output goes to NormalizedVideo/<Name>
@@ -141,6 +142,7 @@ case "$cmd" in
         [[ -n "$jid" ]] && exec python3 "$SCRIPT_DIR/qctl.py" wait "$jid"
         ;;
     scan)   [[ "${1:-}" == "--dry" ]] && DRY=1; scan_folders ;;
+    organize) bash "$SCRIPT_DIR/organize.sh" "$@" ;;
     sources)
         echo "Allowlisted input folders (only these are ever scanned):"
         while IFS= read -r d; do
