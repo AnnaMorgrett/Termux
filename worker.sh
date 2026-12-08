@@ -48,13 +48,25 @@ fi
 
 acquire_lock() {
     local owner
-    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    if mkdir "$LOCK" 2>/dev/null; then
+        if printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null; then
+            return 0
+        fi
+        rm -rf "$LOCK"
+        return 1
+    fi
     [[ -f "$LOCK/pid" ]] || sleep 0.1
     owner=$(cat "$LOCK/pid" 2>/dev/null || true)
     if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then return 1; fi
     if [[ -z "$owner" ]] && (( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0) < 5 )); then return 1; fi
-    rm -rf "$LOCK"
-    mkdir "$LOCK" 2>/dev/null && echo $$ > "$LOCK/pid"
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+    if mkdir "$LOCK" 2>/dev/null; then
+        if printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null; then
+            return 0
+        fi
+        rm -rf "$LOCK"
+    fi
+    return 1
 }
 
 release_lock() {
@@ -91,8 +103,8 @@ on_signal() {
         qctl requeue "$_id" >/dev/null 2>&1
         rm -f "$QUEUE_DIR/.jr.$_id" "$QUEUE_DIR/.jo.$_id"
     done
-    [[ -n "$CHILD" ]] && kill "$CHILD" 2>/dev/null && wait "$CHILD" 2>/dev/null
-    (( SCAN_OWN )) && { scan_queue "$SCANQ"; }
+    [[ -n "$CHILD" ]] && { kill "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null; }
+    if (( SCAN_OWN )); then scan_queue "$SCANQ"; fi
     release_lock
     exit 143
 }
@@ -149,12 +161,12 @@ process_job() {
     (( ${#paths[@]} > 0 )) || { JOB_ERR="download produced no file"; return 1; }
 
     for p in "${paths[@]}"; do
-        [[ -f "$p" ]] || { errs+="missing: $(basename "$p"); "; continue; }
+        [[ -f "$p" ]] || { errs+="missing: $(basename -- "$p"); "; continue; }
         normalize_one "$p" 0; rc=$?
         if (( rc == 0 )); then
             outs+="${JOB_OUT};"
         else
-            errs+="$(basename "$p"): $(explain "$rc"); "
+            errs+="$(basename -- "$p"): $(explain "$rc"); "
         fi
     done
 
@@ -167,7 +179,7 @@ run_job_bg() {
     local id="$1" type="$2" keep="$3" value="$4" jargs="$5" buf="$6" jrc
     (
         trap - EXIT
-        trap '[[ -n "$CHILD" ]] && kill "$CHILD" 2>/dev/null; exit 143' INT TERM HUP
+        trap '[[ -n "$CHILD" ]] && { kill "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null; }; exit 143' INT TERM HUP
         (( buf )) && exec >"$QUEUE_DIR/.jo.$id" 2>&1
         if process_job "$id" "$type" "$keep" "$value" "$jargs"; then jrc=0; else jrc=1; fi
         printf '%s\n%s\n%s\n' "$jrc" "$JOB_OUT" "$JOB_ERR" > "$QUEUE_DIR/.jr.$id.tmp" \
@@ -209,7 +221,7 @@ rec=$(qctl recover 2>&1) || {
     printf "${C_RED}[ERROR] Queue unavailable: %s${C_RESET}\n" "$rec" >&2
     exit 1
 }
-(( SCAN_OWN )) && { scan_queue "$SCANQ"; }
+if (( SCAN_OWN )); then scan_queue "$SCANQ"; fi
 rm -f "$QUEUE_DIR/.stop" "$QUEUE_DIR"/.res.* 2>/dev/null
 
 ok=0; failed=0; QUEUE_ERR=0
@@ -240,7 +252,7 @@ while :; do
         wait -n 2>/dev/null || sleep 0.2
         reap_jobs
     done
-    (( SCAN_OWN )) && { scan_queue "$SCANQ"; }
+    if (( SCAN_OWN )); then scan_queue "$SCANQ"; fi
     (( stopped )) && break
     release_lock
     st=$(qctl stats)

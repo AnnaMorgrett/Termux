@@ -48,6 +48,7 @@ readonly TARGET_PEAK_DB
 
 CURRENT_TMP=""
 CURRENT_CAL=""
+REDL_TMP=""
 CAL_BITRATE=""
 KEEP_ORIGINAL=0
 DRY=0
@@ -146,9 +147,9 @@ count_vpackets() {
 video_duration() {
     local d
     d=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration \
-            -of csv=p=0 "$1" </dev/null 2>/dev/null | head -1 | tr -cd '0-9.')
+            -of csv=p=0 "$1" </dev/null 2>/dev/null | head -1 | tr -d '\r\n ')
     is_num "$d" || d=$(ffprobe -v error -show_entries format=duration \
-            -of csv=p=0 "$1" </dev/null 2>/dev/null | head -1 | tr -cd '0-9.')
+            -of csv=p=0 "$1" </dev/null 2>/dev/null | head -1 | tr -d '\r\n ')
     is_num "$d" && printf '%s' "$d"
 }
 
@@ -161,7 +162,7 @@ video_stream_errors() {
 }
 
 redownload_h264() {
-    local stem="$1" src="$2" id user url tmpd out vc pk ferr ytmsg attempt
+    local stem="$1" src="$2" id user url tmpd out vc pk ferr ytmsg attempt sdir
     REDL_REASON=""; REDL_OUT=""
     if [[ "$stem" =~ ^(.+)_[0-9]{4}-[0-9]{2}-[0-9]{2}_([0-9]{15,})([[:space:]]*\([0-9]+\))?$ ]]; then
         user="${BASH_REMATCH[1]}"; id="${BASH_REMATCH[2]}"
@@ -171,13 +172,15 @@ redownload_h264() {
     command -v yt-dlp &>/dev/null || { REDL_REASON="yt-dlp not found"; return 1; }
     url="https://www.tiktok.com/@${user}/video/${id}"
     tmpd=$(mktemp -d "$SD/Download/.redl.XXXXXX") || return 1
+    REDL_TMP="$tmpd"
     printf "  ${C_BLUE}[~] Re-downloading as H.264:${C_RESET} %s\n" "$url"
     log "  REDOWNLOAD: $url"
 
     for attempt in 1 2; do
         yt-dlp --no-mtime -S "vcodec:h264,res,acodec:m4a" \
                -f "b[vcodec^=h264][format_id!=download]/b[vcodec~='^(h265|hevc)'][format_id!=download]" \
-               -o "$tmpd/%(id)s.%(ext)s" "$url" </dev/null > "$tmpd/yt.log" 2>&1
+               -o "$tmpd/%(id)s.%(ext)s" "$url" </dev/null > "$tmpd/yt.log" 2>&1 &
+        FF_PID=$!; wait "$FF_PID" 2>/dev/null || true; FF_PID=""
         cat "$tmpd/yt.log" >> "$LOG" 2>/dev/null
         out=$(find "$tmpd" -maxdepth 1 -type f -name '*.mp4' | head -1)
         [[ -n "$out" ]] && break
@@ -187,7 +190,7 @@ redownload_h264() {
     if [[ -z "$out" ]]; then
         ytmsg=$(grep -E "ERROR|WARNING" "$tmpd/yt.log" | tail -1 | cut -c1-160)
         REDL_REASON="yt-dlp: ${ytmsg:-no output}"
-        rm -rf "$tmpd"; return 1
+        rm -rf "$tmpd"; REDL_TMP=""; return 1
     fi
 
     vc=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$out" </dev/null 2>/dev/null | head -1)
@@ -195,11 +198,12 @@ redownload_h264() {
     ferr=$(audio_decode_errors "$out")
     if [[ "$vc" =~ ^(h264|hevc)$ ]] && [[ "$pk" =~ ^[0-9]+$ ]] && (( pk > 0 )) && [[ -z "$ferr" ]]; then
         touch -r "$src" "$out" 2>/dev/null || true
-        if mv -f "$out" "$(dirname "$src")/${stem}_h264.mp4"; then
-            REDL_OUT="$(dirname "$src")/${stem}_h264.mp4"
+        sdir="$(dirname -- "$src")"
+        if mv -f "$out" "$sdir/${stem}_h264.mp4"; then
+            REDL_OUT="$sdir/${stem}_h264.mp4"
             rm -f "$src"
             queue_scan "$src"
-            rm -rf "$tmpd"
+            rm -rf "$tmpd"; REDL_TMP=""
             log "  REDOWNLOAD OK ($vc): $stem -> ${stem}_h264.mp4"
             return 0
         fi
@@ -207,7 +211,7 @@ redownload_h264() {
     else
         REDL_REASON="downloaded file rejected (codec=${vc:-?}, packets=${pk:-?})"
     fi
-    rm -rf "$tmpd"; return 1
+    rm -rf "$tmpd"; REDL_TMP=""; return 1
 }
 
 _mean_vol() {
@@ -221,7 +225,7 @@ audio_is_noise_only() {
     sd=$(ffmpeg -hide_banner -nostdin -nostats -v quiet -i "$1" -vn -map 0:a:0 \
         -af "asetnsamples=n=4096:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-" \
         -f null - </dev/null 2>/dev/null |
-        awk -F= '/RMS_level=/ && $2 !~ /inf/ {v=$2+0; n++; s+=v; q+=v*v}
+        awk -F= '/RMS_level=/ && $2 !~ /(inf|nan)/i {v=$2+0; n++; s+=v; q+=v*v}
                  END { if (n < 5) exit; m=s/n; d=q/n-m*m; if (d<0) d=0; printf "%.2f", sqrt(d) }')
     if is_num "$sd" && awk -v s="$sd" -v t="${NOISE_VAR_DB:-1.0}" 'BEGIN{exit !(s < t)}'; then
         NOISE_WHY="steady level (variation ${sd} dB)"; return 0
@@ -240,11 +244,11 @@ compute_gain_lufs() {
     MEASURED_I=$(printf '%s' "$stats" | grep '"input_i"' | head -1 | sed 's/.*: *"//;s/".*//')
     tp=$(printf '%s' "$stats" | grep '"input_tp"' | head -1 | sed 's/.*: *"//;s/".*//')
     MEASURED_TP="$tp"
+    is_num "$MEASURED_I" || return 0
     awk -v i="$MEASURED_I" -v f="${SILENCE_FLOOR_DB:--60}" 'BEGIN{exit !(i < f)}' && return 0
-    if is_num "$MEASURED_I" && awk -v i="$MEASURED_I" -v b="${NOISE_CHECK_LUFS:--40}" 'BEGIN{exit !(i < b)}' && audio_is_noise_only "$src"; then
+    if awk -v i="$MEASURED_I" -v b="${NOISE_CHECK_LUFS:--40}" 'BEGIN{exit !(i < b)}' && audio_is_noise_only "$src"; then
         return 0
     fi
-    is_num "$MEASURED_I" || return 0
     if is_num "$tp"; then
         read -r GAIN_DB GAIN_CAPPED < <(awk -v t="$TARGET_LUFS" -v i="$MEASURED_I" -v tp="$tp" -v c="$TRUE_PEAK_CEILING" \
             'BEGIN { g=t-i; cap=0; if (tp+g > c) { g=c-tp; cap=1 } printf "%.2f %d\n", g, cap }')
@@ -282,7 +286,7 @@ audio_gain_filter() {
 }
 
 calibrate_peak() {
-    local src="$1" cal="$TMP_DIR/.cal.$$.mp4" br k rc pk err derr aerr g best_g="$GAIN_DB" bbest bbest_g i tries=0
+    local src="$1" cal="$TMP_DIR/.cal.${BASHPID}.mp4" br k rc pk err derr aerr g best_g="$GAIN_DB" bbest bbest_g i tries=0
     local fb_err=999 fb_g="" fb_br="" fb_pk="" fb_e=""
     local -a brs=("$AUDIO_BITRATE") offs=(0.03 -0.03 0.06 -0.06 0.10 -0.10 0.15)
     for i in 256k 320k; do
@@ -432,7 +436,7 @@ process_file() {
     local vstreams vcodec vtag vpix acodec src_pk src_dur vprimary a1 attempt vmode amode out_size
     local -a ladder=()
     LAST_OUTPUT=""
-    orig_name=$(basename "$src")
+    orig_name=$(basename -- "$src")
     clean_name=$(sanitize_name "$orig_name")
     if src_is_excluded "$src"; then
         printf "  ${C_YELLOW}[SKIP] Excluded folder, not touched:${C_RESET} %s\n" "$src"
@@ -443,11 +447,11 @@ process_file() {
     out_dir="$VIDEO_OUT/$src_name"
     target_path=$(get_unique_dest "$out_dir" "$clean_name")
     if (( DRY )); then
-        printf "  [dry] %s -> %s\n" "$orig_name" "NormalizedVideo/$src_name/$(basename "$target_path")"
+        printf "  [dry] %s -> %s\n" "$orig_name" "NormalizedVideo/$src_name/$(basename -- "$target_path")"
         return 0
     fi
     mkdir -p "$out_dir" || return 1
-    tmp_path="$TMP_DIR/${clean_name%.mp4}.$$.tmp.mp4"
+    tmp_path="$TMP_DIR/${clean_name%.mp4}.${BASHPID}.tmp.mp4"
     CURRENT_TMP="$tmp_path"
 
     printf "${C_CYAN}[*] Processing:${C_RESET} %s\n" "$orig_name"
@@ -540,8 +544,8 @@ process_file() {
                 fi
                 queue_scan "$target_path"
                 LAST_OUTPUT="$target_path"
-                printf "  ${C_GREEN}[✓] Verified & Saved:${C_RESET} %s (%s bytes)\n" "$(basename "$target_path")" "$out_size"
-                log "  SUCCESS: $orig_name -> $(basename "$target_path") (video=$vmode audio=$amode)"
+                printf "  ${C_GREEN}[✓] Verified & Saved:${C_RESET} %s (%s bytes)\n" "$(basename -- "$target_path")" "$out_size"
+                log "  SUCCESS: $orig_name -> $(basename -- "$target_path") (video=$vmode audio=$amode)"
                 CURRENT_TMP=""; return 0
             fi
             break
@@ -555,16 +559,17 @@ process_file() {
 }
 
 on_interrupt() {
-    [[ -n "$FF_PID" ]] && kill "$FF_PID" 2>/dev/null && wait "$FF_PID" 2>/dev/null
-    [[ -n "$CURRENT_TMP" && -f "$CURRENT_TMP" ]] && rm -f "$CURRENT_TMP"
-    [[ -n "$CURRENT_CAL" && -f "$CURRENT_CAL" ]] && rm -f "$CURRENT_CAL"
+    [[ -n "$FF_PID" ]] && { kill "$FF_PID" 2>/dev/null; wait "$FF_PID" 2>/dev/null; }
+    [[ -n "$CURRENT_TMP" ]] && rm -f "$CURRENT_TMP"
+    [[ -n "$CURRENT_CAL" ]] && rm -f "$CURRENT_CAL"
+    [[ -n "$REDL_TMP" ]] && rm -rf "$REDL_TMP"
     (( ${SCAN_OWNER:-0} == 1 )) && [[ -n "${SCAN_QUEUE:-}" ]] && rm -f "$SCAN_QUEUE"
     exit 130
 }
 trap on_interrupt INT TERM HUP
 
 if (( ! DRY )); then
-    mkdir -p "$VIDEO_OUT" "$TMP_DIR" "$(dirname "$LOG")"
+    mkdir -p "$VIDEO_OUT" "$TMP_DIR" "$(dirname -- "$LOG")"
     : > "$TMP_DIR/.nomedia" 2>/dev/null || true
     find "$TMP_DIR" -maxdepth 1 -type f \( -name '*.tmp.mp4' -o -name '.cal.*' \) -mmin +60 -delete 2>/dev/null || true
 fi
@@ -603,7 +608,7 @@ for dir in "${INPUT_DIRS[@]}"; do
              \) ! -regex '.*\.f[0-9]+\.[A-Za-z0-9]+$' -print0 2>/dev/null)
 done
 
-printf "${C_GREEN}[✓] Summary: OK=%d, Failed=%d, Skipped=%d, bvc2_redl=%d, kept=%d, excluded=%d${C_RESET}\n" \\
+printf "${C_GREEN}[✓] Summary: OK=%d, Failed=%d, Skipped=%d, bvc2_redl=%d, kept=%d, excluded=%d${C_RESET}\n" \
        "$count_ok" "$count_fail" "$count_skip" "$count_bvc2" "$count_unsup" "$count_excl"
 
 if (( SCAN_OWNER == 1 )); then

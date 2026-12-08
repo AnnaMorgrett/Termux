@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# master_run.sh - Central Termux batch pipeline orchestrator (`tiktok` command).
+# master_run.sh - Central Termux batch pipeline orchestrator (`media` / `tiktok` command).
 set -u
 
 if [[ -t 1 ]]; then
@@ -46,19 +46,37 @@ trim_log() {
     return 0
 }
 
-# Atomic mkdir lock with stale-PID recovery
-mkdir -p "$(dirname "$LOCKDIR")"
-if ! mkdir "$LOCKDIR" 2>/dev/null; then
-    owner=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
-    if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-        printf "${C_YELLOW}[!] Another pipeline run is already in progress.${C_RESET}\n" >&2
-        exit 0
+acquire_lock() {
+    local owner
+    mkdir -p "$(dirname -- "$LOCKDIR")"
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null && return 0
+        rm -rf "$LOCKDIR"
+        return 1
     fi
-    rm -rf "$LOCKDIR"
-    mkdir "$LOCKDIR" 2>/dev/null || exit 0
+    [[ -f "$LOCKDIR/pid" ]] || sleep 0.1
+    owner=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+    if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then return 1; fi
+    if [[ -z "$owner" ]] && (( $(date +%s) - $(stat -c %Y "$LOCKDIR" 2>/dev/null || echo 0) < 5 )); then return 1; fi
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null && return 0
+        rm -rf "$LOCKDIR"
+    fi
+    return 1
+}
+
+release_lock() {
+    [[ "$(cat "$LOCKDIR/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$LOCKDIR"
+    return 0
+}
+
+if ! acquire_lock; then
+    printf "${C_YELLOW}[!] Another pipeline run is already in progress.${C_RESET}\n" >&2
+    exit 0
 fi
-echo $$ > "$LOCKDIR/pid"
-trap 'rm -rf "$LOCKDIR"' EXIT INT TERM HUP
+trap 'release_lock' EXIT
+trap 'release_lock; exit 143' INT TERM HUP
 
 : >> "$LOG"
 trim_log
@@ -78,14 +96,14 @@ done
 printf "${C_BLUE}[1/3] Relocating non-video assets...${C_RESET}\n"
 mkdir -p "$SCRIPTS_DIR/data"
 export MEDIA_SCAN_QUEUE="$SCRIPTS_DIR/data/media_scan.pending"
-touch "$MEDIA_SCAN_QUEUE"
+: >> "$MEDIA_SCAN_QUEUE"
 
 # One-time recovery: index existing normalized outputs from earlier failed scans.
 if [[ ! -f "$SCRIPTS_DIR/data/media_scan.seeded" ]]; then
     if [[ -d "$SD/Movies/NormalizedVideo" ]]; then
-        find "$SD/Movies/NormalizedVideo" -type f -print >> "$MEDIA_SCAN_QUEUE" || exit 1
+        find "$SD/Movies/NormalizedVideo" -type f ! -path '*/.*' -print >> "$MEDIA_SCAN_QUEUE" || exit 1
     fi
-    touch "$SCRIPTS_DIR/data/media_scan.seeded"
+    : > "$SCRIPTS_DIR/data/media_scan.seeded"
 fi
 # shellcheck source=media_scan.sh
 source "$SCRIPTS_DIR/media_scan.sh"
@@ -103,6 +121,7 @@ fi
 
 printf "${C_BLUE}[3/3] Syncing Android MediaStore...${C_RESET}\n"
 scan_queue "$MEDIA_SCAN_QUEUE" || QUEUE_RC=1
+prune_stale_mediastore
 
 trim_log
 log "════════════ Session Finished ════════════"

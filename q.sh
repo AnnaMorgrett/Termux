@@ -13,6 +13,8 @@ source "$SCRIPT_DIR/config.sh"
 load_config "$CONFIG_FILE"
 # shellcheck source=sources.sh
 source "$SCRIPT_DIR/sources.sh"
+# shellcheck source=media_scan.sh
+source "$SCRIPT_DIR/media_scan.sh"
 DRY=0
 
 qctl() { python3 "$SCRIPT_DIR/qctl.py" "$@"; }
@@ -25,6 +27,7 @@ Usage: q <command> [args]
   dl <url> [yt-dlp opts]          Queue one URL and wait for completion
   scan [--dry]                    Queue pending videos from allowlisted folders (--dry: list only)
   organize [--apply]              Sort already-normalized videos into per-source folders (dry run by default)
+  rescan                          Prune broken MediaStore thumbnails and re-index NormalizedVideo
   sources                         Show allowlisted input folders and exclude words
   discover                        List other folders that contain videos (paths + counts only)
   add-source <folder> <Name>      Add an input folder; output goes to NormalizedVideo/<Name>
@@ -66,7 +69,7 @@ extract_url() {
 
 FILE_EXTRA=()
 add_one() {
-    local it="$1" u f
+    local it="$1" u f dir
     ADD_RC=0
     if [[ "$it" =~ ^https?://[^[:space:]]+$ ]]; then
         u=$(extract_url "$it")
@@ -74,7 +77,10 @@ add_one() {
     fi
     if [[ -e "$it" || "$it" == /* ]]; then
         f="$it"
-        [[ "$f" == /* ]] || f="$(cd "$(dirname "$f")" 2>/dev/null && pwd)/$(basename "$f")"
+        if [[ "$f" != /* ]]; then
+            dir=$(CDPATH='' cd -- "$(dirname -- "$f")" 2>/dev/null && pwd) || dir="$PWD"
+            f="$dir/$(basename -- "$f")"
+        fi
         qctl add --file "$f" "${FILE_EXTRA[@]}"; ADD_RC=$?; return
     fi
     u=$(extract_url "$it")
@@ -99,7 +105,9 @@ scan_folders() {
             fi
             age=$(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) ))
             (( age >= 0 && age < 5 )) && sleep $(( 5 - age ))
-            out=$(qctl add --file "$f" --consume 2>&1)
+            # --force only overrides old "done" jobs whose source file is still unconsumed in the input folder;
+            # active "pending" or "running" jobs are still deduplicated by qctl.
+            out=$(qctl add --file "$f" --consume --force 2>&1)
             case $? in
                 0) (( ++queued )) ;;
                 3) (( ++dup )) ;;
@@ -135,14 +143,23 @@ case "$cmd" in
         [[ -n "$u" ]] || { echo "not a valid URL: $url" >&2; exit 2; }
         out=$(qctl add --url "$u" "${extra[@]}" 2>&1); rc=$?
         echo "$out"
-        (( rc == 2 )) && exit 2
+        (( rc != 0 && rc != 3 )) && exit "$rc"
         [[ "$out" == *"already done"* ]] && exit 0
         jid=$(printf '%s' "$out" | grep -oE '[0-9]+' | head -1)
         start_bg
         [[ -n "$jid" ]] && exec python3 "$SCRIPT_DIR/qctl.py" wait "$jid"
         ;;
-    scan)   [[ "${1:-}" == "--dry" ]] && DRY=1; scan_folders ;;
+    scan)     [[ "${1:-}" == "--dry" ]] && DRY=1; scan_folders ;;
     organize) bash "$SCRIPT_DIR/organize.sh" "$@" ;;
+    rescan)
+        prune_stale_mediastore
+        if [[ -d "$SRC_OUT_ROOT" ]]; then
+            mapfile -t _out_files < <(find "$SRC_OUT_ROOT" -type f ! -path '*/.*' 2>/dev/null)
+            if (( ${#_out_files[@]} > 0 )) && scan_paths "${_out_files[@]}"; then
+                printf '[✓] Re-indexed %d file(s) in %s\n' "${#_out_files[@]}" "$SRC_OUT_ROOT"
+            fi
+        fi
+        ;;
     sources)
         echo "Allowlisted input folders (only these are ever scanned):"
         while IFS= read -r d; do
@@ -170,8 +187,9 @@ case "$cmd" in
         ;;
     add-source)
         [[ $# -eq 2 ]] || { echo "Usage: q add-source <folder> <Name>" >&2; exit 2; }
-        p="${1%/}"; nm="$(src_clean_name "$2")"
-        [[ -d "$p" && "$p" == "$SD"/* ]] || { echo "Not a folder inside $SD: $p" >&2; exit 2; }
+        p=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd) || { echo "Not a folder inside $SD: $1" >&2; exit 2; }
+        nm="$(src_clean_name "$2")"
+        [[ "$p" == "$SD"/* ]] || { echo "Not a folder inside $SD: $p" >&2; exit 2; }
         if src_is_excluded "$p/x"; then echo "Refused: that folder matches the exclude list." >&2; exit 2; fi
         mkdir -p "$SRC_DATA"; printf '%s|%s\n' "$p" "$nm" >> "$SRC_CONF"
         echo "Added: $p -> NormalizedVideo/$nm"
@@ -193,7 +211,9 @@ case "$cmd" in
         ;;
     retry)
         if [[ "${1:-all}" == "all" ]]; then qctl retry --all; else qctl retry "$1"; fi
-        [[ $? == 0 && "${Q_NO_BG:-}" != "1" ]] && start_bg
+        rc=$?
+        [[ $rc == 0 && "${Q_NO_BG:-}" != "1" ]] && start_bg
+        exit "$rc"
         ;;
     remove) [[ $# -ge 1 ]] || { usage >&2; exit 2; }; qctl remove "$1" ;;
     clear)

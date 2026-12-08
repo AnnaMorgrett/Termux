@@ -55,12 +55,13 @@ case "$mode" in
         for f in "$@"; do
             if [[ ! -f "$f" ]]; then
                 (( ++problems ))
-                echo "[!] File not found: $(basename "$f")"
+                echo "[!] File not found: $(basename -- "$f")"
                 continue
             fi
-            name="$(basename "$f")"
+            name="$(basename -- "$f")"
+            fdir="$(CDPATH='' cd -- "$(dirname -- "$f")" 2>/dev/null && pwd || true)"
             if is_video "$name"; then
-                if [[ "$(cd "$(dirname "$f")" && pwd)" == "$HOME_DL" ]]; then
+                if [[ "$fdir" == "$HOME_DL" ]]; then
                     out=$(Q_NO_BG=1 bash "$Q" add --consume "$f" 2>&1); rc=$?
                 else
                     out=$(Q_NO_BG=1 bash "$Q" add "$f" 2>&1); rc=$?
@@ -73,7 +74,7 @@ case "$mode" in
                     echo "[!] $name: $(printf '%s\n' "$out" | tail -n 1)"
                 fi
             elif [[ "${name,,}" == *.txt ]] && (( $(stat -c %s "$f" 2>/dev/null || echo 0) <= 65536 )); then
-                links=$(extract_urls "$(cat "$f")" | head -5)
+                links=$(extract_urls "$(< "$f")" | head -5)
                 if [[ -z "$links" ]]; then
                     (( ++problems ))
                     echo "[!] No link found in $name"
@@ -82,7 +83,7 @@ case "$mode" in
                 while IFS= read -r u; do
                     [[ -n "$u" ]] && add_link "$u"
                 done <<< "$links"
-                [[ "$(cd "$(dirname "$f")" && pwd)" == "$HOME_DL" ]] && rm -f "$f"
+                [[ "$fdir" == "$HOME_DL" ]] && rm -f "$f"
             else
                 (( ++problems ))
                 echo "[!] Unsupported shared file: $name"

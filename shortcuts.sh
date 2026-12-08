@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shortcuts.sh - Registers CLI shortcuts (tiktok, dl, q) and Android Share handlers.
+# shortcuts.sh - Registers CLI shortcuts (media, tiktok, dl, q) and Android Share handlers.
 set -eu
 
 readonly TARGET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,10 +9,10 @@ readonly MARK="# media-queue share handler"
 
 mkdir -p "$BIN_DIR" "$H/bin"
 
-printf '#!/usr/bin/env bash\nexec bash "%s/master_run.sh" "$@"\n' "$TARGET_DIR" > "$BIN_DIR/tiktok"
-cp -f "$BIN_DIR/tiktok" "$BIN_DIR/media"
-printf '#!/usr/bin/env bash\nexec bash "%s/q.sh" dl "$@"\n'        "$TARGET_DIR" > "$BIN_DIR/dl"
-printf '#!/usr/bin/env bash\nexec bash "%s/q.sh" "$@"\n'           "$TARGET_DIR" > "$BIN_DIR/q"
+printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$TARGET_DIR/master_run.sh" > "$BIN_DIR/media"
+cp -f "$BIN_DIR/media" "$BIN_DIR/tiktok"
+printf '#!/usr/bin/env bash\nexec bash %q dl "$@"\n' "$TARGET_DIR/q.sh"      > "$BIN_DIR/dl"
+printf '#!/usr/bin/env bash\nexec bash %q "$@"\n'    "$TARGET_DIR/q.sh"      > "$BIN_DIR/q"
 
 put_hook() {
     local dest="$1" body="$2"
@@ -23,8 +23,9 @@ put_hook() {
     chmod 700 "$dest"
 }
 
-put_hook "$H/bin/termux-url-opener"  "exec bash \"$TARGET_DIR/share_handler.sh\" url \"\${1:-}\""
-put_hook "$H/bin/termux-file-editor" "exec bash \"$TARGET_DIR/share_handler.sh\" files \"\$@\""
+printf -v share_q '%q' "$TARGET_DIR/share_handler.sh"
+put_hook "$H/bin/termux-url-opener"  "exec bash $share_q url \"\${1:-}\""
+put_hook "$H/bin/termux-file-editor" "exec bash $share_q files \"\$@\""
 
 chmod +x "$BIN_DIR/tiktok" "$BIN_DIR/media" "$BIN_DIR/dl" "$BIN_DIR/q" "$TARGET_DIR"/*.sh "$TARGET_DIR"/*.py 2>/dev/null || true
 echo "Shortcuts ready: media (alias: tiktok), dl, q | Android Share hooks ready in $H/bin"

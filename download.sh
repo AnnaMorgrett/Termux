@@ -14,9 +14,9 @@ readonly FB_COOKIES="${FB_COOKIES:-$HOME/fb_cookies.txt}"
 
 fb_root_fetch() {
     command -v su >/dev/null 2>&1 || return 1
-    local tmp="$HOME/.fbck" uid gid
+    local tmp uid gid
     uid=$(id -u); gid=$(id -g)
-    rm -rf "$tmp"; mkdir -p "$tmp"
+    tmp=$(mktemp -d "$HOME/.fbck.XXXXXX") || return 1
     timeout 25 su -M -c "
         db=\$(ls -t /data/data/*/files/mozilla/*/cookies.sqlite 2>/dev/null | head -1)
         [ -n \"\$db\" ] || exit 3
@@ -25,21 +25,30 @@ fb_root_fetch() {
         chown -R $uid:$gid '$tmp'
     " >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
     python3 - "$tmp/cookies.sqlite" "$FB_COOKIES" <<'PY' || { rm -rf "$tmp"; return 1; }
-import sqlite3, sys, os
+import os, sqlite3, sys
 db, out = sys.argv[1], sys.argv[2]
 c = sqlite3.connect(db)
-rows = c.execute("select host,path,isSecure,expiry,name,value from moz_cookies "
-                 "where host like '%facebook.com' or host like '%fb.com'").fetchall()
+try:
+    rows = c.execute(
+        "select host,path,isSecure,expiry,name,value from moz_cookies "
+        "where host like '%facebook.com' or host like '%fb.com'"
+    ).fetchall()
+finally:
+    c.close()
 if not any(r[4] == "c_user" for r in rows):
     sys.exit(1)
 lines = ["# Netscape HTTP Cookie File"]
 for host, path, sec, exp, name, val in rows:
     exp = int(exp or 0)
-    if exp > 10**11: exp //= 1000
-    lines.append("\t".join([host, "TRUE" if host.startswith(".") else "FALSE", path,
-                 "TRUE" if sec else "FALSE", str(exp), name, val]))
-tmpf = out + ".tmp"
-open(tmpf, "w").write("\n".join(lines) + "\n")
+    if exp > 10**11:
+        exp //= 1000
+    lines.append("\t".join([
+        host, "TRUE" if host.startswith(".") else "FALSE", path,
+        "TRUE" if sec else "FALSE", str(exp), name, val
+    ]))
+tmpf = f"{out}.tmp.{os.getpid()}"
+with open(tmpf, "w") as f:
+    f.write("\n".join(lines) + "\n")
 os.chmod(tmpf, 0o600)
 os.replace(tmpf, out)
 PY
@@ -48,7 +57,7 @@ PY
 }
 
 fb_import_cookies() {
-    local f newest="" best=0 m
+    local f newest="" best=0 m tmpc
     for f in "$SD"/Download/*cookies*.txt "$SD"/Download/*facebook*.txt "$SD"/Download/*.cookies; do
         [[ -f "$f" ]] || continue
         grep -q -E "(^|[[:space:]])c_user([[:space:]]|$)" "$f" 2>/dev/null || continue
@@ -56,9 +65,13 @@ fb_import_cookies() {
         (( m >= best )) && { best=$m; newest="$f"; }
     done
     if [[ -n "$newest" ]]; then
-        cp -f "$newest" "$FB_COOKIES" && chmod 600 "$FB_COOKIES" \
-            && rm -f "$newest" \
-            && printf "${C_GREEN}[✓] Imported Facebook cookies from %s${C_RESET}\n" "$newest"
+        tmpc="${FB_COOKIES}.tmp.$$"
+        if cp -f "$newest" "$tmpc" && chmod 600 "$tmpc" && mv -f "$tmpc" "$FB_COOKIES"; then
+            rm -f "$newest"
+            printf "${C_GREEN}[✓] Imported Facebook cookies from %s${C_RESET}\n" "$newest"
+        else
+            rm -f "$tmpc"
+        fi
     fi
     if [[ ! -s "$FB_COOKIES" ]]; then
         printf "${C_YELLOW}[!] No Facebook cookies. Export them from Fennec to Download/ and rerun.${C_RESET}\n" >&2
@@ -113,7 +126,7 @@ result_args=()
 printf "${C_BLUE}[*] Downloading:${C_RESET} %s\n" "$url"
 
 YT_PID=""
-trap '[[ -n "$YT_PID" ]] && kill "$YT_PID" 2>/dev/null; exit 143' INT TERM HUP
+trap '[[ -n "$YT_PID" ]] && { kill "$YT_PID" 2>/dev/null; wait "$YT_PID" 2>/dev/null; }; exit 143' INT TERM HUP
 
 run_ytdlp() {
     local rc=0
@@ -136,13 +149,15 @@ run_ytdlp() {
 max_tries=1
 [[ "${url,,}" == *tiktok.com* ]] && max_tries=6
 try=1
-until run_ytdlp "$@"; do
-    rc=$?
+while :; do
+    rc=0
+    run_ytdlp "$@" || rc=$?
+    (( rc == 0 )) && break
     if (( try >= max_tries )); then
         printf "${C_RED}[x] Download failed (exit %s).${C_RESET}\n" "$rc" >&2
         exit "$rc"
     fi
-    try=$((try + 1))
+    (( ++try ))
     printf "${C_YELLOW}[~] Retry %s/%s in 6s...${C_RESET}\n" "$try" "$max_tries"
     sleep 6
 done

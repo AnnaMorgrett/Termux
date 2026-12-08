@@ -27,6 +27,10 @@ def now():
     return time.time()
 
 
+def _host_is(host, domain):
+    return host == domain or host.endswith("." + domain)
+
+
 class Locked:
     """Exclusive atomic mkdir lock (safe on Android /storage/emulated/0 without flock)."""
     TIMEOUT = float(os.environ.get("QUEUE_LOCK_TIMEOUT", "30"))
@@ -38,8 +42,12 @@ class Locked:
         while True:
             try:
                 os.mkdir(d)
-                with open(os.path.join(d, "pid"), "w") as f:
-                    f.write(str(os.getpid()))
+                try:
+                    with open(os.path.join(d, "pid"), "w") as f:
+                        f.write(str(os.getpid()))
+                except OSError:
+                    shutil.rmtree(d, ignore_errors=True)
+                    raise
                 self.dir = d
                 return self
             except FileExistsError:
@@ -47,12 +55,13 @@ class Locked:
 
             owner = None
             try:
-                owner = int(open(os.path.join(d, "pid")).read().strip())
+                with open(os.path.join(d, "pid")) as f:
+                    owner = int(f.read().strip())
             except (OSError, ValueError):
                 pass
 
             stale = False
-            if owner is not None:
+            if owner is not None and owner > 0:
                 try:
                     os.kill(owner, 0)
                 except ProcessLookupError:
@@ -82,6 +91,9 @@ class Locked:
     def __exit__(self, *args):
         try:
             os.unlink(os.path.join(self.dir, "pid"))
+        except OSError:
+            pass
+        try:
             os.rmdir(self.dir)
         except OSError:
             pass
@@ -172,14 +184,14 @@ def norm_url(u):
             host = host[len(prefix):]
     path = s.path.rstrip("/")
 
-    if "tiktok.com" in host:
+    if _host_is(host, "tiktok.com"):
         m = re.search(r"/video/(\d{10,})", path)
         if m:
             return "tiktok:" + m.group(1)
 
     if host == "youtu.be" and path:
         return "youtube:" + path.lstrip("/").split("/")[0]
-    if host.endswith("youtube.com"):
+    if _host_is(host, "youtube.com"):
         q = dict(parse_qsl(s.query))
         if q.get("v"):
             return "youtube:" + q["v"]
@@ -187,7 +199,7 @@ def norm_url(u):
         if m:
             return "youtube:" + m.group(2)
 
-    if host in ("facebook.com", "fb.watch", "fb.com"):
+    if _host_is(host, "facebook.com") or host in ("fb.watch", "fb.com"):
         m = re.match(r"^/(?:share/(?:v|r)/|reel/|watch/?)([\w-]+)", path)
         if m and m.group(1):
             return "facebook:" + m.group(1)
@@ -205,8 +217,12 @@ def norm_url(u):
 
 
 def file_key(p):
-    st = os.stat(p)
-    return f"file:{os.path.realpath(p)}|{st.st_size}|{st.st_mtime_ns}"
+    try:
+        st = os.stat(p)
+        real = os.path.realpath(p)
+    except OSError as e:
+        die(f"cannot access file: {e}", 2)
+    return f"file:{real}|{st.st_size}|{st.st_mtime_ns}"
 
 
 def die(msg, code):
@@ -243,7 +259,15 @@ def cmd_add(a):
                 print(f"duplicate: job {j['id']} already done (use --force to repeat)")
                 sys.exit(3)
             if j["status"] == "failed":
-                j.update(status="pending", attempts=0, error="", updated=now())
+                j.update(
+                    status="pending",
+                    value=v,
+                    keep_original=keep,
+                    args=list(a.arg or []) if typ == "url" else [],
+                    attempts=0,
+                    error="",
+                    updated=now(),
+                )
                 write_job(j)
                 print(f"requeued failed job {j['id']}")
                 return
@@ -310,10 +334,33 @@ def cmd_wait(a):
 
 
 def _get(i):
-    for j in load_all():
-        if j["id"] == i:
-            return j
-    die(f"no such job: {i}", 1)
+    best = None
+    best_path = None
+    for st in STATUSES:
+        p = path_for(i, st)
+        try:
+            with open(p) as f:
+                j = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if j.get("id") != i:
+            continue
+        if best is None or j.get("updated", 0) >= best.get("updated", 0):
+            if best_path is not None:
+                try:
+                    os.unlink(best_path)
+                except OSError:
+                    pass
+            best = j
+            best_path = p
+        else:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    if best is None:
+        die(f"no such job: {i}", 1)
+    return best
 
 
 def cmd_done(a):
@@ -351,8 +398,11 @@ def cmd_recover(a):
                     n += 1
                 write_job(j)
             elif j["status"] == "done" and now() - j["updated"] > KEEP_DONE_DAYS * 86400:
-                os.unlink(path_for(j["id"], "done"))
-                pr += 1
+                try:
+                    os.unlink(path_for(j["id"], "done"))
+                    pr += 1
+                except FileNotFoundError:
+                    pass
     print(f"recovered={n} gave_up={f} pruned={pr}")
 
 
@@ -373,7 +423,10 @@ def cmd_remove(a):
         j = _get(a.id)
         if j["status"] == "running":
             die("job is running; stop the worker first", 2)
-        os.unlink(path_for(j["id"], j["status"]))
+        try:
+            os.unlink(path_for(j["id"], j["status"]))
+        except FileNotFoundError:
+            pass
 
 
 def cmd_clear(a):
@@ -381,8 +434,11 @@ def cmd_clear(a):
     with Locked():
         for j in load_all():
             if j["status"] in a.statuses:
-                os.unlink(path_for(j["id"], j["status"]))
-                c += 1
+                try:
+                    os.unlink(path_for(j["id"], j["status"]))
+                    c += 1
+                except FileNotFoundError:
+                    pass
     print(f"removed {c}")
 
 
@@ -473,7 +529,7 @@ def main():
     x.set_defaults(f=cmd_remove)
 
     x = s.add_parser("clear")
-    x.add_argument("statuses", nargs="*", default=["done"])
+    x.add_argument("statuses", nargs="*", choices=STATUSES, default=["done"])
     x.set_defaults(f=cmd_clear)
 
     x = s.add_parser("list")

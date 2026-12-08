@@ -74,13 +74,18 @@ set_config_value() {
     local file="$1" key="$2" val="$3" def tmp
     validate_config_kv "$key" "$val" || return 1
     def="$(config_default "$key")"
-    mkdir -p "$(dirname "$file")"
+    mkdir -p "$(dirname -- "$file")"
     tmp="${file}.tmp.$$"
-    {
+    if {
         echo "# Media Pipeline configuration (auto-managed)"
         if [[ -f "$file" ]]; then
             grep -E '^[A-Z_]+=[A-Za-z0-9._-]+$' "$file" | grep -v "^${key}=" || true
         fi
         [[ "$val" != "$def" ]] && printf '%s=%s\n' "$key" "$val"
-    } > "$tmp" && mv -f "$tmp" "$file"
+    } > "$tmp" && mv -f "$tmp" "$file"; then
+        export "$key=$val"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
 }

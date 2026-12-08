@@ -34,6 +34,7 @@ src_load_user() {    # appends user lines from conf files to SOURCE_MAP / EXCLUD
     local line p n
     if [[ -f "$SRC_CONF" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line//$'\r'/}"
             [[ "$line" == /*"|"* ]] || continue
             p="${line%%|*}"; n="$(src_clean_name "${line#*|}")"
             SOURCE_MAP+=("${p%/}|$n")
@@ -60,7 +61,7 @@ src_dirs() {
 # 0 = excluded (do not touch). Checks the folder part of the path only.
 src_is_excluded() {
     local dir lp w
-    dir="$(dirname "$1")/"
+    dir="$(dirname -- "$1")/"
     lp="${dir,,}"
     for w in "${EXCLUDE_WORDS[@]}"; do
         [[ "$lp" == *"$w"* ]] && return 0

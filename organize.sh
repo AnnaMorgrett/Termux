@@ -25,11 +25,11 @@ for w in "${EXCLUDE_WORDS[@]}"; do
 done
 
 classify() {   # echoes the source folder for a file name (without extension)
-    local n="$1" id
+    local n="$1" ln="${1,,}" id
     if   [[ "$n" =~ _[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{15,20}(_[0-9]+|_h264)*$ ]]; then echo TikTok
     elif [[ "$n" =~ _[67][0-9]{18}(_[0-9]+|_h264)*$ ]]; then echo TikTok
     elif [[ "$n" =~ _[0-9]{18,19}(_[0-9]+)*$ ]]; then echo Twitter
-    elif [[ "$n" =~ ^(Facebook|Video)_ || "$n" == *views* || "$n" == *reactions* ]]; then echo Facebook
+    elif [[ "$n" =~ ^(Facebook|Video)_ || "$ln" == *views* || "$ln" == *reactions* ]]; then echo Facebook
     elif [[ "$n" =~ _[0-9]{14,17}(_[0-9]+)*$ ]]; then echo Facebook
     elif [[ "$n" =~ _([A-Za-z0-9_-]{11})(_[0-9]+)?$ ]]; then
         id="${BASH_REMATCH[1]}"
@@ -40,10 +40,11 @@ classify() {   # echoes the source folder for a file name (without extension)
 
 declare -A CNT=() SAMPLE=()
 moved=0; skipped_excl=0; exists=0; total=0
-SCANQ="$(mktemp)"; trap 'rm -f "$SCANQ"' EXIT
+SCANQ="$(mktemp)"
+trap 'rm -f "$SCANQ" "$SCANQ.s" "$SCANQ".chunk.*' EXIT
 
 while IFS= read -r -d '' f; do
-    name="$(basename "$f")"; stem="${name%.*}"; lname="${stem,,}"
+    name="$(basename -- "$f")"; stem="${name%.*}"; lname="${stem,,}"
     (( ++total ))
     ex=0
     for w in "${NAME_EXCL[@]}"; do [[ "$lname" == *"$w"* ]] && { ex=1; break; }; done
@@ -58,7 +59,7 @@ while IFS= read -r -d '' f; do
             printf '%s\n%s\n' "$f" "$ROOT/$cat/$name" >> "$SCANQ"; (( ++moved ))
         fi
     fi
-done < <(find "$ROOT" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp' \) ! -name '.*' -print0)
+done < <(find "$ROOT" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp' -o -iname '*.ts' -o -iname '*.flv' -o -iname '*.m4v' \) ! -name '.*' -print0)
 
 echo "Files directly in NormalizedVideo: $total   (kept untouched because of exclude words: $skipped_excl)"
 for c in TikTok Twitter Facebook YouTube Other; do
@@ -66,11 +67,12 @@ for c in TikTok Twitter Facebook YouTube Other; do
 done
 
 if (( APPLY )); then
-    # sync MediaStore in chunks so the Gallery shows the new locations
-    sort -u "$SCANQ" > "$SCANQ.s"
-    split -l 150 "$SCANQ.s" "$SCANQ.chunk."
-    for c in "$SCANQ".chunk.*; do [[ -f "$c" ]] && scan_queue "$c"; done
-    rm -f "$SCANQ.s" "$SCANQ".chunk.*
+    if [[ -s "$SCANQ" ]]; then
+        # sync MediaStore in chunks so the Gallery shows the new locations
+        sort -u "$SCANQ" > "$SCANQ.s"
+        split -l 150 "$SCANQ.s" "$SCANQ.chunk."
+        for c in "$SCANQ".chunk.*; do [[ -f "$c" ]] && scan_queue "$c"; done
+    fi
     printf '[%s] [ORGANIZE] moved=%d exists_skipped=%d excluded=%d\n' "$(date '+%F %T')" "$moved" "$exists" "$skipped_excl" >> "$LOG"
     echo "Moved: $moved   (name already existed in target, left in place: $exists)"
 else
