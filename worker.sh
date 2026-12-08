@@ -92,7 +92,7 @@ on_signal() {
         rm -f "$QUEUE_DIR/.jr.$_id" "$QUEUE_DIR/.jo.$_id"
     done
     [[ -n "$CHILD" ]] && kill "$CHILD" 2>/dev/null && wait "$CHILD" 2>/dev/null
-    (( SCAN_OWN )) && { scan_queue "$SCANQ"; rm -f "$SCANQ"; }
+    (( SCAN_OWN )) && { scan_queue "$SCANQ"; }
     release_lock
     exit 143
 }
@@ -209,7 +209,7 @@ rec=$(qctl recover 2>&1) || {
     printf "${C_RED}[ERROR] Queue unavailable: %s${C_RESET}\n" "$rec" >&2
     exit 1
 }
-(( SCAN_OWN )) && { scan_queue "$SCANQ"; rm -f "$SCANQ"; }
+(( SCAN_OWN )) && { scan_queue "$SCANQ"; }
 rm -f "$QUEUE_DIR/.stop" "$QUEUE_DIR"/.res.* 2>/dev/null
 
 ok=0; failed=0; QUEUE_ERR=0
@@ -240,7 +240,7 @@ while :; do
         wait -n 2>/dev/null || sleep 0.2
         reap_jobs
     done
-    (( SCAN_OWN )) && { scan_queue "$SCANQ"; rm -f "$SCANQ"; }
+    (( SCAN_OWN )) && { scan_queue "$SCANQ"; }
     (( stopped )) && break
     release_lock
     st=$(qctl stats)

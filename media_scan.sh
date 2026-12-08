@@ -25,14 +25,25 @@ scan_paths() {
 scan_queue() {
     local qf="$1" f
     local -a files=()
-    [[ -s "$qf" ]] || return 0
+    [[ -f "$qf" ]] || return 0
+
     while IFS= read -r f; do
         [[ -n "$f" && -e "$f" ]] && files+=("$f")
     done < <(sort -u "$qf")
-    (( ${#files[@]} > 0 )) || return 0
+
+    if (( ${#files[@]} == 0 )); then
+        : > "$qf" || return 1
+        return 0
+    fi
+
     if scan_paths "${files[@]}"; then
-        printf "${C_GREEN:-}[✓] MediaStore synced:${C_RESET:-} %d path(s)\n" "${#files[@]}"
+        : > "$qf" || {
+            printf "[X] Could not clear successful scan queue: %s\n" "$qf" >&2
+            return 1
+        }
+        printf "[✓] MediaStore synced: %d path(s)\n" "${#files[@]}"
     else
-        printf "${C_RED:-}[X] MediaStore scan FAILED:${C_RESET:-} %d path(s) not synced\n" "${#files[@]}" >&2
+        printf "[X] MediaStore scan FAILED: %d path(s) retained for retry\n" "${#files[@]}" >&2
+        return 1
     fi
 }

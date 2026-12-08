@@ -76,7 +76,17 @@ for bin in ffmpeg ffprobe awk python3; do
 done
 
 printf "${C_BLUE}[1/3] Relocating non-video assets...${C_RESET}\n"
-export MEDIA_SCAN_QUEUE="$(mktemp)"
+mkdir -p "$SCRIPTS_DIR/data"
+export MEDIA_SCAN_QUEUE="$SCRIPTS_DIR/data/media_scan.pending"
+touch "$MEDIA_SCAN_QUEUE"
+
+# One-time recovery: index existing normalized outputs from earlier failed scans.
+if [[ ! -f "$SCRIPTS_DIR/data/media_scan.seeded" ]]; then
+    if [[ -d "$SD/Movies/NormalizedVideo" ]]; then
+        find "$SD/Movies/NormalizedVideo" -type f -print >> "$MEDIA_SCAN_QUEUE" || exit 1
+    fi
+    touch "$SCRIPTS_DIR/data/media_scan.seeded"
+fi
 # shellcheck source=media_scan.sh
 source "$SCRIPTS_DIR/media_scan.sh"
 
@@ -92,8 +102,7 @@ else
 fi
 
 printf "${C_BLUE}[3/3] Syncing Android MediaStore...${C_RESET}\n"
-scan_queue "$MEDIA_SCAN_QUEUE"
-rm -f "$MEDIA_SCAN_QUEUE"
+scan_queue "$MEDIA_SCAN_QUEUE" || QUEUE_RC=1
 
 trim_log
 log "════════════ Session Finished ════════════"
