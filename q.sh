@@ -11,6 +11,9 @@ readonly SD="${MEDIA_DIR:-/storage/emulated/0}"
 # shellcheck source=config.sh
 source "$SCRIPT_DIR/config.sh"
 load_config "$CONFIG_FILE"
+# shellcheck source=sources.sh
+source "$SCRIPT_DIR/sources.sh"
+DRY=0
 
 qctl() { python3 "$SCRIPT_DIR/qctl.py" "$@"; }
 
@@ -20,7 +23,10 @@ Usage: q <command> [args]
 
   add [--consume] <url|file>...   Queue URLs or local videos and process in background
   dl <url> [yt-dlp opts]          Queue one URL and wait for completion
-  scan                            Queue pending videos in DCIM/TikTok and Download/yt-dlp
+  scan [--dry]                    Queue pending videos from allowlisted folders (--dry: list only)
+  sources                         Show allowlisted input folders and exclude words
+  discover                        List other folders that contain videos (paths + counts only)
+  add-source <folder> <Name>      Add an input folder; output goes to NormalizedVideo/<Name>
   run                             Run queue worker in foreground
   bg                              Start queue worker in background
   stop                            Stop worker after the current job finishes
@@ -79,10 +85,17 @@ add_one() {
 }
 
 scan_folders() {
-    local dir f age queued=0 dup=0 out
-    for dir in "$SD/DCIM/TikTok" "$SD/Download/yt-dlp"; do
+    local dir f age queued=0 dup=0 skipped=0 out
+    local -a _dirs=()
+    mapfile -t _dirs < <(src_dirs)
+    for dir in "${_dirs[@]}"; do
         [[ -d "$dir" ]] || continue
         while IFS= read -r -d '' f <&3; do
+            if src_is_excluded "$f"; then (( ++skipped )); continue; fi
+            if (( DRY )); then
+                printf '[dry] %s -> NormalizedVideo/%s\n' "$f" "$(src_for_file "$f")"
+                (( ++queued )); continue
+            fi
             age=$(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) ))
             (( age >= 0 && age < 5 )) && sleep $(( 5 - age ))
             out=$(qctl add --file "$f" --consume 2>&1)
@@ -91,11 +104,11 @@ scan_folders() {
                 3) (( ++dup )) ;;
                 *) echo "[!] Queue error: $out" >&2; return 1 ;;
             esac
-        done 3< <(find "$dir" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' \
+        done 3< <(find "$dir" -maxdepth "$(src_depth "$dir")" -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' \
                    -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp' -o -iname '*.ts' -o -iname '*.flv' -o -iname '*.m4v' \) \
                    ! -regex '.*\.f[0-9]+\.[A-Za-z0-9]+$' -print0 2>/dev/null)
     done
-    echo "folder scan: queued=$queued already_queued=$dup"
+    echo "folder scan: queued=$queued already_queued=$dup excluded=$skipped$( (( DRY )) && echo " (dry run, nothing queued)")"
 }
 
 cmd="${1:-help}"
@@ -127,7 +140,40 @@ case "$cmd" in
         start_bg
         [[ -n "$jid" ]] && exec python3 "$SCRIPT_DIR/qctl.py" wait "$jid"
         ;;
-    scan)   scan_folders ;;
+    scan)   [[ "${1:-}" == "--dry" ]] && DRY=1; scan_folders ;;
+    sources)
+        echo "Allowlisted input folders (only these are ever scanned):"
+        while IFS= read -r d; do
+            cnt=$(find "$d" -maxdepth "$(src_depth "$d")" -type f 2>/dev/null | wc -l)
+            printf '  %s  [%s files]\n' "$d" "$cnt"
+        done < <(src_dirs)
+        echo "Output: $SRC_OUT_ROOT/<Source>  (TikTok, Twitter, YouTube, ... , Other)"
+        echo "Exclude words (folder path, case-insensitive): ${EXCLUDE_WORDS[*]}"
+        echo "Extra sources: $SRC_CONF"
+        echo "Extra excludes: $EXC_CONF"
+        ;;
+    discover)
+        echo "Folders with videos that are NOT allowlisted and NOT excluded (paths + counts only):"
+        find "$SD" -xdev \( -path "$SD/Android" -o -ipath '*/.*' \) -prune -o -type f \
+            \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp' \) \
+            -printf '%h\n' 2>/dev/null | sort | uniq -c | sort -rn | while read -r n d; do
+                src_is_excluded "$d/x" && continue
+                skip=0
+                while IFS= read -r a; do
+                    [[ "$d" == "$a" || "$d" == "$a"/* ]] && { skip=1; break; }
+                done < <(src_dirs)
+                (( skip )) || printf '%6s  %s\n' "$n" "$d"
+            done | head -40
+        echo "Add one with: q add-source <folder> <Name>"
+        ;;
+    add-source)
+        [[ $# -eq 2 ]] || { echo "Usage: q add-source <folder> <Name>" >&2; exit 2; }
+        p="${1%/}"; nm="$(src_clean_name "$2")"
+        [[ -d "$p" && "$p" == "$SD"/* ]] || { echo "Not a folder inside $SD: $p" >&2; exit 2; }
+        if src_is_excluded "$p/x"; then echo "Refused: that folder matches the exclude list." >&2; exit 2; fi
+        mkdir -p "$SRC_DATA"; printf '%s|%s\n' "$p" "$nm" >> "$SRC_CONF"
+        echo "Added: $p -> NormalizedVideo/$nm"
+        ;;
     run)    exec bash "$SCRIPT_DIR/worker.sh" ;;
     bg)     start_bg ;;
     stop)
