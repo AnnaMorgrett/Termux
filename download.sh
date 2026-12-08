@@ -122,7 +122,7 @@ run_ytdlp() {
         -S "vcodec:h264,res,acodec:m4a" \
         --merge-output-format mp4 \
         -P "$DL_DIR" \
-        -o "%(title).100B [%(id)s].%(ext)s" \
+        -o "%(extractor_key)s/%(title).100B [%(id)s].%(ext)s" \
         "${result_args[@]}" \
         "${site_args[@]}" \
         "$@" \
