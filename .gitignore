@@ -31,3 +31,7 @@ media_processor_log.txt
 __pycache__/
 *.pyc
 *.bak
+
+# Local patch backups
+*.bak-step1
+*.bak-step2
