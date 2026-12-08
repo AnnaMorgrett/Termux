@@ -17,10 +17,9 @@ readonly BVC2_BIN="${PREFIX:-/data/data/com.termux/files/usr}/opt/ffmpeg-bvc2/bi
 source "$SCRIPT_DIR/config.sh"
 load_config "${PIPELINE_CONFIG:-$SCRIPT_DIR/data/config.conf}"
 
-readonly INPUT_DIRS=(
-    "$SD/DCIM/TikTok"
-    "$SD/Download/yt-dlp"
-)
+# shellcheck source=sources.sh
+source "$SCRIPT_DIR/sources.sh"
+mapfile -t INPUT_DIRS < <(src_dirs)
 readonly VIDEO_OUT="$SD/Movies/NormalizedVideo"
 readonly TMP_DIR="$VIDEO_OUT/.tmp"
 readonly LOG="$SCRIPT_DIR/media_processor_log.txt"
@@ -51,6 +50,7 @@ CURRENT_TMP=""
 CURRENT_CAL=""
 CAL_BITRATE=""
 KEEP_ORIGINAL=0
+DRY=0
 SINGLE_FILE=""
 REDL_OUT=""
 REDL_REASON=""
@@ -59,7 +59,7 @@ FF_PID=""
 
 show_help() {
     cat << EOF
-Usage: normalize.sh [--file PATH [--keep-original]] [-h]
+Usage: normalize.sh [--dry] [--file PATH [--keep-original]] [-h]
 
 Normalizes audio with constant linear gain (no dynamic compression) and ensures
 Android-compatible MP4 container/codec parameters.
@@ -73,6 +73,7 @@ while [[ $# -gt 0 ]]; do
         --file)          [[ $# -ge 2 ]] || { echo "[ERROR] --file needs a path" >&2; exit 2; }
                          SINGLE_FILE="$2"; shift 2 ;;
         --keep-original) KEEP_ORIGINAL=1; shift ;;
+        --dry)           DRY=1; shift ;;
         *)               echo "[ERROR] Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -427,13 +428,25 @@ verify_output() {
 }
 
 process_file() {
-    local src="$1" orig_name clean_name target_path tmp_path
+    local src="$1" orig_name clean_name target_path tmp_path out_dir src_name
     local vstreams vcodec vtag vpix acodec src_pk src_dur vprimary a1 attempt vmode amode out_size
     local -a ladder=()
     LAST_OUTPUT=""
     orig_name=$(basename "$src")
     clean_name=$(sanitize_name "$orig_name")
-    target_path=$(get_unique_dest "$VIDEO_OUT" "$clean_name")
+    if src_is_excluded "$src"; then
+        printf "  ${C_YELLOW}[SKIP] Excluded folder, not touched:${C_RESET} %s\n" "$src"
+        log "  EXCLUDED (untouched): $src"
+        return 5
+    fi
+    src_name=$(src_for_file "$src")
+    out_dir="$VIDEO_OUT/$src_name"
+    target_path=$(get_unique_dest "$out_dir" "$clean_name")
+    if (( DRY )); then
+        printf "  [dry] %s -> %s\n" "$orig_name" "NormalizedVideo/$src_name/$(basename "$target_path")"
+        return 0
+    fi
+    mkdir -p "$out_dir" || return 1
     tmp_path="$TMP_DIR/${clean_name%.mp4}.$$.tmp.mp4"
     CURRENT_TMP="$tmp_path"
 
@@ -550,21 +563,23 @@ on_interrupt() {
 }
 trap on_interrupt INT TERM HUP
 
-mkdir -p "$VIDEO_OUT" "$TMP_DIR" "$(dirname "$LOG")"
-: > "$TMP_DIR/.nomedia" 2>/dev/null || true
-find "$TMP_DIR" -maxdepth 1 -type f \( -name '*.tmp.mp4' -o -name '.cal.*' \) -mmin +60 -delete 2>/dev/null || true
+if (( ! DRY )); then
+    mkdir -p "$VIDEO_OUT" "$TMP_DIR" "$(dirname "$LOG")"
+    : > "$TMP_DIR/.nomedia" 2>/dev/null || true
+    find "$TMP_DIR" -maxdepth 1 -type f \( -name '*.tmp.mp4' -o -name '.cal.*' \) -mmin +60 -delete 2>/dev/null || true
+fi
 
 if [[ -n "$SINGLE_FILE" ]]; then
     [[ -f "$SINGLE_FILE" ]] || { echo "[ERROR] File not found: $SINGLE_FILE" >&2; exit 1; }
     process_file "$SINGLE_FILE"; rc=$?
     [[ -n "$LAST_OUTPUT" ]] && printf 'OUTPUT=%s\n' "$LAST_OUTPUT"
     [[ -n "${NORMALIZE_RESULT_FILE:-}" ]] && printf 'OUTPUT=%s\n' "$LAST_OUTPUT" > "$NORMALIZE_RESULT_FILE"
-    (( rc == 4 )) && rc=0
+    (( rc == 4 || rc == 5 )) && rc=0
     if (( SCAN_OWNER == 1 )); then scan_queue "$SCAN_QUEUE"; rm -f "$SCAN_QUEUE"; fi
     exit "$rc"
 fi
 
-count_ok=0; count_fail=0; count_skip=0; count_bvc2=0; count_unsup=0
+count_ok=0; count_fail=0; count_skip=0; count_bvc2=0; count_unsup=0; count_excl=0
 for dir in "${INPUT_DIRS[@]}"; do
     [[ -d "$dir" ]] || continue
     while IFS= read -r -d '' src <&3; do
@@ -578,9 +593,10 @@ for dir in "${INPUT_DIRS[@]}"; do
             2) (( ++count_skip ))  || true ;;
             3) (( ++count_unsup )) || true ;;
             4) (( ++count_ok ))    || true; (( ++count_bvc2 )) || true ;;
+            5) (( ++count_excl ))  || true ;;
         esac
         CURRENT_TMP=""
-    done 3< <(find "$dir" -maxdepth 1 -type f \( \
+    done 3< <(find "$dir" -maxdepth "$(src_depth "$dir")" -type f \( \
                  -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' \
               -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.3gp'  \
               -o -iname '*.ts'  -o -iname '*.flv' -o -iname '*.m4v'  \
@@ -588,7 +604,7 @@ for dir in "${INPUT_DIRS[@]}"; do
 done
 
 printf "${C_GREEN}[✓] Summary: OK=%d, Failed=%d, Skipped=%d, bvc2_redl=%d, kept=%d${C_RESET}\n" \
-       "$count_ok" "$count_fail" "$count_skip" "$count_bvc2" "$count_unsup"
+       "$count_ok" "$count_fail" "$count_skip" "$count_bvc2" "$count_unsup" "$count_excl"
 
 if (( SCAN_OWNER == 1 )); then
     scan_queue "$SCAN_QUEUE"
