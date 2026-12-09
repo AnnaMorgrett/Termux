@@ -41,6 +41,41 @@ printf "${C_GREEN}[✓] Shared storage ready.${C_RESET}\n"
 printf "${C_BLUE}[2/4] Installing Termux dependencies...${C_RESET}\n"
 pkg update -y
 pkg install -y git ffmpeg python python-pip curl xz-utils file
+
+# Ensure termux-api CLI tools (including termux-media-scan) are installed
+if ! command -v termux-media-scan >/dev/null 2>&1; then
+    echo "[*] Installing termux-api..."
+    pkg install -y termux-api
+fi
+
+# Verify Termux:API companion APK and auto-grant storage permissions if rooted
+HAS_ROOT=0
+if command -v su >/dev/null 2>&1 && su -c id >/dev/null 2>&1; then
+    HAS_ROOT=1
+fi
+
+if [ "$HAS_ROOT" -eq 1 ]; then
+    PKG_CHECK=$(su -c "pm list packages com.termux.api" 2>/dev/null)
+else
+    PKG_CHECK=$(pm list packages com.termux.api 2>/dev/null)
+fi
+
+if echo "$PKG_CHECK" | grep -q "package:com.termux.api"; then
+    if [ "$HAS_ROOT" -eq 1 ]; then
+        for perm in \
+            android.permission.READ_EXTERNAL_STORAGE \
+            android.permission.WRITE_EXTERNAL_STORAGE \
+            android.permission.READ_MEDIA_VIDEO \
+            android.permission.READ_MEDIA_IMAGES; do
+            su -c "pm grant com.termux.api $perm" 2>/dev/null || true
+        done
+        echo "[✓] Termux:API detected and media permissions granted."
+    fi
+else
+    echo "[!] Termux:API app (com.termux.api) not found. Install the APK from the same"
+    echo "    source as Termux (F-Droid / Obtainium / GitHub) for MediaStore sync."
+fi
+
 pip install --upgrade yt-dlp curl_cffi
 printf "${C_GREEN}[✓] Core packages installed.${C_RESET}\n"
 
